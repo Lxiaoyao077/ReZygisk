@@ -40,4 +40,10 @@ enum RootImplState {
   Inexistent
 };
 
+/* The clean namespace is the only one the loader asks for: what a denylisted
+   process is switched into when the in-place revert could not be applied. */
+enum MountNamespaceState {
+  Clean
+};
+
 #endif /* CONSTANTS_H */
