@@ -4,8 +4,6 @@
 #include <stdbool.h>
 #include <stdlib.h>
 
-#include <dlfcn.h>
-#include <link.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
@@ -20,216 +18,20 @@
 #include "utils.h"
 #include "zygisk_paths.h"
 
-#ifndef ALIGN_UP
-  #define ALIGN_UP(x, a) (((x) + ((a)-1)) & ~((a)-1))
-#endif
+#include "remote_csoloader.h"
 
-/* INFO: Loads the injector with the target's own linker.
+/* INFO: The injector is hand-mapped by the tracer rather than handed to the
+           target's linker.
 
-           The previous path hand-mapped the library with CSOLoader: the PT_LOAD
-           segments, the relocations, and a jump to the entry - and nothing else.
-           So DT_INIT_ARRAY was never walked and no constructor ran, and the
-           object never appeared in the linker's soinfo list, which is what a
-           module probing the API sees when the library is plainly loaded.
+           dlopen would publish a soinfo, and a soinfo is what dl_iterate_phdr
+           walks: the library would stay a named entry in the module list even
+           once its maps stopped naming its file. Mapping the PT_LOAD segments
+           here leaves no linker state at all - no soinfo, no module counter, no
+           handle left to close.
 
-           Letting the linker do it fixes both by construction: it walks
-           DT_INIT_ARRAY itself and publishes a soinfo. */
-/* INFO: The message dlopen left in the target, read back out of it. It is the
-         Every step is best-effort: the point of calling it is that something
-         already failed, so a step that fails here is reported and the original
-         failure stands. */
-static void log_remote_dlerror(int pid, struct user_regs_struct *regs, struct maps_info *map,
-                               struct maps_info *local_map, void *return_addr) {
-  /* INFO: Read dlerror's message out of the target. */
-  void *dlerror_addr = find_func_addr(local_map, map, "libdl.so", "dlerror");
-  void *strlen_addr = find_func_addr(local_map, map, "libc.so", "strlen");
-
-  if (dlerror_addr && strlen_addr) {
-    uintptr_t msg = remote_call(pid, regs, (uintptr_t)dlerror_addr, (uintptr_t)return_addr, NULL, 0);
-
-    if (msg) {
-      long len_args[1] = { (long)msg };
-      uintptr_t len = remote_call(pid, regs, (uintptr_t)strlen_addr, (uintptr_t)return_addr, len_args, 1);
-
-      if (len > 0 && len < 512) {
-        char err[513];
-
-        if (read_proc(pid, msg, err, (size_t)len) == (ssize_t)len) {
-          err[len] = '\0';
-          LOGE("remote dlopen failed: %s", err);
-        } else {
-          LOGE("remote dlopen failed (could not read dlerror)");
-        }
-      }
-    }
-  }
-}
-
-static bool find_injected_range(int pid, const char *lib_path,
-                                uintptr_t *out_base, size_t *out_size) {
-  /* INFO: Where the injector was loaded, handed to entry() as address and
-            size. The manual loader used to compute this pair from the layout
-            it was about to map; with dlopen the mapping belongs to the linker,
-            so it is recovered from the target's own maps instead. dladdr is
-            deliberately not used here: it would write a Dl_info into the
-            *target's* memory, which this process cannot read back through
-            remote_call.
-
-            The maps have to be re-read: `map` predates the dlopen, so the
-            object is not in it yet. */
-  char pid_str[11];
-  snprintf(pid_str, sizeof(pid_str), "%d", pid);
-
-  struct maps_info *post = parse_maps(pid_str);
-  if (!post) {
-    LOGE("failed to re-read the target maps after dlopen");
-
-    return false;
-  }
-
-  /* The object is identified by dev+inode, not by path: a module that replaced
-     its own file leaves the old one mapped under a "(deleted)" suffix, and a
-     second mapping whose path merely shares the basename would be read as part
-     of the injected block. Anonymous mappings carry inode 0, so they are
-     excluded for free.
-
-     The first pass still looks at the path, anchored at the start so a longer
-     path with this one as a substring cannot match. */
-  uintptr_t base = 0;
-  size_t size = 0;
-  dev_t lib_dev = 0;
-  ino_t lib_inode = 0;
-
-  for (size_t i = 0; i < post->length; i++) {
-    const struct map_entry *m = &post->maps[i];
-
-    if (m->inode == 0) continue;
-    if (m->offset != 0) continue;
-    if (!m->path || strncmp(m->path, lib_path, strlen(lib_path)) != 0) continue;
-
-    lib_dev = m->dev;
-    lib_inode = m->inode;
-
-    break;
-  }
-
-  if (lib_inode != 0) {
-    for (size_t i = 0; i < post->length; i++) {
-      const struct map_entry *m = &post->maps[i];
-
-      if (m->dev != lib_dev || m->inode != lib_inode) continue;
-
-      if (!base) base = (uintptr_t)m->start;
-      if (m->end > (uintptr_t)base + size) size = (size_t)(m->end - (uintptr_t)base);
-    }
-  }
-
-  free_maps(post);
-
-  if (!base) {
-    LOGE("could not find the injected library in the target maps after dlopen");
-
-    return false;
-  }
-
-  *out_base = base;
-  *out_size = size;
-
-  return true;
-}
-
-static bool dlopen_inject(int pid, struct user_regs_struct *regs, struct maps_info *map,
-                          struct maps_info *local_map, const char *lib_path, void *return_addr) {
-  void *dlopen_addr = find_func_addr(local_map, map, "libdl.so", "dlopen");
-  if (!dlopen_addr) {
-    LOGE("could not find dlopen in the target process");
-
-    return false;
-  }
-
-  /* INFO: dlopen takes the path by pointer, so the string has to live in the
-            target. It goes on the target's own stack, well below the frame the
-            upcoming remote_call will use. */
-  size_t path_len = strlen(lib_path) + 1;
-  uintptr_t remote_path = regs->REG_SP - ALIGN_UP(path_len, 16);
-
-  if (write_proc(pid, remote_path, lib_path, path_len) != (ssize_t)path_len) {
-    LOGE("failed to write the library path into the target");
-
-    return false;
-  }
-
-  regs->REG_SP = remote_path;
-
-  long args[2] = {
-    (long)remote_path,
-    (long)RTLD_NOW
-  };
-
-  uintptr_t handle = remote_call(pid, regs, (uintptr_t)dlopen_addr, (uintptr_t)return_addr, args, 2);
-  if (!handle) {
-    log_remote_dlerror(pid, regs, map, local_map, return_addr);
-
-    return false;
-  }
-
-  LOGI("remote dlopen succeeded, handle %p", (void *)handle);
-
-  void *dlsym_addr = find_func_addr(local_map, map, "libdl.so", "dlsym");
-  if (!dlsym_addr) {
-    LOGE("could not find dlsym in the target process");
-
-    return false;
-  }
-
-  /* INFO: "entry" is the injector's own export, the same symbol the manual
-            loader used to resolve by hand. */
-  static const char entry_sym[] = "entry";
-  uintptr_t remote_entry_name = regs->REG_SP - ALIGN_UP(sizeof(entry_sym), 16);
-
-  if (write_proc(pid, remote_entry_name, entry_sym, sizeof(entry_sym)) != (ssize_t)sizeof(entry_sym)) {
-    LOGE("failed to write the entry symbol name into the target");
-
-    return false;
-  }
-
-  regs->REG_SP = remote_entry_name;
-
-  long dlsym_args[2] = {
-    (long)handle,
-    (long)remote_entry_name
-  };
-
-  uintptr_t entry = remote_call(pid, regs, (uintptr_t)dlsym_addr, (uintptr_t)return_addr, dlsym_args, 2);
-  if (!entry) {
-    LOGE("dlsym(\"entry\") failed in the target");
-
-    return false;
-  }
-
-  LOGI("resolved injector entry at %p", (void *)entry);
-
-  uintptr_t base = 0;
-  size_t size = 0;
-
-  if (!find_injected_range(pid, lib_path, &base, &size)) return false;
-
-  LOGI("injected library base %p size %zu", (void *)base, size);
-
-  /* INFO: Address and size only. The dlopen handle is deliberately not passed
-            down: the teardown used to receive it and dlclose the injector,
-            freeing its soinfo while the linker list still walked in load order.
-            The injector now hides the map name in place and keeps the soinfo
-            linked. */
-  long entry_args[2] = {
-    (long)base,
-    (long)size
-  };
-
-  remote_call(pid, regs, entry, (uintptr_t)return_addr, entry_args, 2);
-
-  return (uintptr_t)regs->REG_IP == (uintptr_t)return_addr;
-}
+           Everything the linker would have done is done by hand instead:
+           relocations segment by segment, then DT_INIT and DT_INIT_ARRAY (see
+           remote_csoloader.c). */
 
 static bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, uintptr_t libc_init_got_slot) {
   LOGI("injecting %s to zygote %d via GOT hook", lib_path, pid);
@@ -323,13 +125,37 @@ static bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_ta
     return false;
   }
 
-  bool injected = dlopen_inject(pid, &regs, map, local_map, lib_path, libc_return_addr);
+  uintptr_t remote_base = 0;
+  size_t remote_size = 0;
+  uintptr_t injector_entry = 0;
+
+  bool mapped = remote_csoloader_load_and_resolve_entry(pid, &regs, map, local_map, lib_path,
+                                                       &remote_base, &remote_size, &injector_entry);
 
   free_maps(local_map);
   free_maps(map);
 
-  if (!injected) {
-    LOGE("Remote dlopen injection failed");
+  if (!mapped) {
+    LOGE("Remote CSOLoader mapping failed");
+
+    backup.REG_IP = (long)libc_init_target;
+    set_regs(pid, &backup);
+
+    return false;
+  }
+
+  long entry_args[2] = {
+    (long)remote_base,
+    (long)remote_size
+  };
+
+  remote_call(pid, &regs, injector_entry, (uintptr_t)libc_return_addr, entry_args, 2);
+
+  /* INFO: A fault inside the entry leaves the instruction pointer somewhere
+             other than the return address remote_call planted. That is the one
+             signal the call gives, and it is enough to call this a failure. */
+  if ((uintptr_t)regs.REG_IP != (uintptr_t)libc_return_addr) {
+    LOGE("injector entry faulted at %p", (void *)regs.REG_IP);
 
     backup.REG_IP = (long)libc_init_target;
     set_regs(pid, &backup);

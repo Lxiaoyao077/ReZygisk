@@ -343,10 +343,9 @@ static void unhook_functions(void);
    the hooks come off and the mappings stop naming anything before there is an
    application around to look.
 
-   The injector keeps its linker entry and mapping; only the name is replaced.
-   Closing the handle used to hand its soinfo back to bionic's freelist, where
-   a later dlopen could reuse the slot while the soinfo list still walked in
-   load order - the mismatch a probe derives from the allocator's page chain. */
+   The injector itself was mapped by the tracer (ptracer.c), so the target's
+   linker never learned about it: no soinfo, no module counter, no handle left
+   to close. What is left to remove is the file name its mappings carry. */
 DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
   int res = old_pthread_attr_setstacksize((pthread_attr_t *)target, size);
   LOGV("Call pthread_attr_setstacksize in [tid, pid]: %d, %d", gettid(), getpid());
@@ -392,12 +391,9 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
       LOGW("Failed to hide the module mappings");
     }
 
-    /* The injector stays: the pass above replaced its map name with a
-       same-address copy, so every pointer in the still-linked soinfo is valid.
-       Closing the handle instead freed that soinfo mid-list and let a later
-       dlopen reuse the slot - the inconsistency the probe reports. */
-    LOGD("kept libzygisk.so at %p with size %zu; its map name was replaced, its soinfo stays linked",
-         start_addr, block_size);
+    /* The injector stays mapped: the pass above replaced its file name with a
+       same-address copy, and the code running here lives in that copy. */
+    LOGD("kept libzygisk.so at %p with size %zu; its map name was replaced", start_addr, block_size);
   }
 
   return res;

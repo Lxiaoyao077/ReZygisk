@@ -6,7 +6,6 @@
 
 #include "hook.h"
 #include "ptrace_clear.h"
-#include "solist.h"
 
 __attribute__((visibility("default")))
 void entry(void *addr, size_t size) {
@@ -18,16 +17,6 @@ void entry(void *addr, size_t size) {
   LOGD("start plt hooking");
 
   hook_functions();
-
-  /* INFO: The target's linker loaded us, so our soinfo is on its solist and
-              dl_iterate_phdr reports the module path even after the maps are
-              renamed. Drop the soinfo now that the hooks are installed; the
-              mappings stay, so the code and its constructors keep running. */
-  if (!solist_drop_so_path(addr)) {
-    LOGW("Failed to drop the injector soinfo");
-  } else {
-    solist_reset_counters(1);
-  }
 
   struct kernel_version version = parse_kversion();
   if (version.major > 3 || (version.major == 3 && version.minor >= 8)) {

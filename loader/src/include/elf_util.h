@@ -79,10 +79,4 @@ const char *getSymbName(ElfImg *img, ElfW(Sym) *sym);
 
 ElfW(Addr) getSymbAddress(ElfImg *img, const char *name);
 
-/* INFO: Prefix forms for linker symbols whose names gained a version suffix.
-          The value form dereferences the object the prefix resolves to. */
-ElfW(Addr) getSymbAddressByPrefix(ElfImg *img, const char *prefix);
-
-void *getSymbValueByPrefix(ElfImg *img, const char *prefix);
-
 #endif /* ELF_UTIL_H */

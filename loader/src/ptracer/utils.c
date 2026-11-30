@@ -329,6 +329,124 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
   return 0;
 }
 
+uintptr_t find_syscall_gadget(int pid, struct maps_info *remote_map) {
+  /* INFO: The one instruction a remote syscall needs. vDSO is searched first:
+             it is mapped in every process and its text is small and stable. */
+  const uint32_t svc_insn = 0xD4000001;
+  const size_t insn_size = sizeof(svc_insn);
+
+  for (int vdso_pass = 1; vdso_pass >= 0; vdso_pass--) {
+    for (size_t i = 0; i < remote_map->length; i++) {
+      const struct map_entry *m = &remote_map->maps[i];
+
+      bool is_vdso = m->path != NULL && strstr(m->path, "[vdso]") != NULL;
+      if (!(m->perms & PROT_EXEC) || is_vdso != (vdso_pass != 0)) continue;
+
+      /* INFO: Bounded, so one large executable mapping cannot turn the scan
+                into a multi-megabyte copy out of the target. */
+      size_t region_size = (size_t)(m->end - m->start);
+      size_t limit = vdso_pass ? 0x10000 : 0x100000;
+
+      if (region_size > limit) region_size = limit;
+
+      uint8_t *buf = malloc(region_size);
+      if (buf == NULL) continue;
+
+      if (read_proc(pid, m->start, buf, region_size) != (ssize_t)region_size) {
+        free(buf);
+
+        continue;
+      }
+
+      for (size_t j = 0; j + insn_size <= region_size; j += insn_size) {
+        if (memcmp(buf + j, &svc_insn, insn_size) != 0) continue;
+
+        uintptr_t addr = (uintptr_t)m->start + j;
+
+        LOGD("found a syscall gadget in %s at offset %#zx",
+             vdso_pass ? "[vdso]" : (m->path != NULL ? m->path : "<anon>"), j);
+
+        free(buf);
+
+        return addr;
+      }
+
+      free(buf);
+    }
+  }
+
+  LOGE("failed to find a syscall gadget in the target");
+
+  return 0;
+}
+
+long remote_syscall(int pid, struct user_regs_struct *regs, uintptr_t syscall_gadget,
+                    long sysnr, long *args, size_t args_size) {
+  LOGV("remote syscall %ld with %zu args through the gadget at %p", sysnr, args_size, (void *)syscall_gadget);
+
+  struct user_regs_struct saved;
+  if (!get_regs(pid, &saved)) {
+    LOGE("failed to read the target regs before the remote syscall");
+
+    return -1;
+  }
+
+  /* INFO: x8 carries the number and x0-x5 the arguments; the rest are zeroed
+             so a stale value cannot be read as an argument by the entry path.
+             BTYPE is cleared for the same reason remote_call clears it: the
+             gadget is reached by an indirect branch, and a BTI aware CPU
+             rejects that without it. */
+  regs->regs[8] = sysnr;
+  for (size_t i = 0; i < 6; i++) regs->regs[i] = 0;
+  for (size_t i = 0; i < args_size && i < 6; i++) regs->regs[i] = args[i];
+
+  regs->REG_IP = syscall_gadget;
+  regs->pstate &= ~AARCH64_PSTATE_BTYPE_MASK;
+
+  long ret = -1;
+
+  if (!set_regs(pid, regs)) {
+    LOGE("failed to set regs for the remote syscall");
+
+    goto restore;
+  }
+
+  /* INFO: Two stops, entering the syscall and leaving it. The result is in x0
+             once the second one is observed. */
+  for (int i = 0; i < 2; i++) {
+    if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
+      PLOGE("PTRACE_SYSCALL");
+
+      ret = -1;
+
+      goto restore;
+    }
+
+    int status;
+
+    if (!wait_for_ptrace_syscall_stop(pid, &status)) goto restore;
+  }
+
+  if (!get_regs(pid, regs)) {
+    LOGE("failed to read the target regs after the remote syscall");
+
+    ret = -1;
+
+    goto restore;
+  }
+
+  ret = (long)regs->REG_RET;
+
+  LOGV("remote syscall %ld returned %ld", sysnr, ret);
+
+restore:
+  *regs = saved;
+
+  if (!set_regs(pid, regs)) LOGE("failed to restore the target regs after the remote syscall");
+
+  return ret;
+}
+
 int fork_dont_care() {
   pid_t pid = fork();
 

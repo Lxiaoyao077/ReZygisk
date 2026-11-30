@@ -42,8 +42,8 @@ static bool path_is(const char *path, const char *name) {
    Shared mappings are left alone: turning one into a private copy would leave
    the process holding a stale view of someone else's memory.
 
-   The injector's own mapping is included, and must be: the target's linker
-   loaded it and carries a module entry naming it. Replacing the mapping this
+   The injector's own mapping is included, and must be: it was mapped from the
+   file on /data, so its maps entry names that file. Replacing the mapping this
    code runs from is safe because the copy is the same bytes at the same
    address, moved in with its permissions already set. */
 static bool map_is_a_trace(const struct map_entry *map, dev_t data_dev) {
