@@ -30,7 +30,7 @@
 #define CMD_DAEMON_SET_INFO DAEMON64_SET_INFO
 #define CMD_DAEMON_SET_ERROR_INFO DAEMON64_SET_ERROR_INFO
 
-static bool update_status(const char *message);
+static void update_status(const char *message);
 
 static const char *monitor_stop_reason = NULL;
 
@@ -145,10 +145,9 @@ void monitor_events_loop() {
                   fd itself is not in the set it watches, so an error on a
                   member costs the member and not the loop. Stopping here
                   would end tracing for the whole boot because one socket
-                  hung up. The callback list is kept - the registrations are
-                  rebuilt on demand by the daemon restart path - and the
-                  offending fd is left for its own teardown path; the data
-                  pointer is only dropped, never called on a dead fd. */
+                  hung up. The offending fd is left for its own teardown
+                  path; the data pointer is only dropped, never called on a
+                  dead fd. */
         LOGE("Failed event (mask %u) on a watched fd, skipping its callback", events[i].events);
 
         continue;
@@ -254,7 +253,7 @@ static ssize_t monitor_recv_dgram(struct monitor_dgram *dgram) {
 }
 
 static bool dgram_take_u8(struct monitor_dgram *dgram, uint8_t *out) {
-  if (dgram->len < (ssize_t)0 || dgram->pos + sizeof(*out) > (size_t)dgram->len) return false;
+  if (dgram->pos + sizeof(*out) > (size_t)dgram->len) return false;
 
   *out = dgram->bytes[dgram->pos];
   dgram->pos += sizeof(*out);
@@ -263,7 +262,7 @@ static bool dgram_take_u8(struct monitor_dgram *dgram, uint8_t *out) {
 }
 
 static bool dgram_take_u32(struct monitor_dgram *dgram, uint32_t *out) {
-  if (dgram->len < (ssize_t)0 || dgram->pos + sizeof(*out) > (size_t)dgram->len) return false;
+  if (dgram->pos + sizeof(*out) > (size_t)dgram->len) return false;
 
   memcpy(out, &dgram->bytes[dgram->pos], sizeof(*out));
   dgram->pos += sizeof(*out);
@@ -415,6 +414,7 @@ static void read_daemon_modules(uint32_t modules_len) {
     environment_information.root_impl = NULL;
 
     free_environment_information();
+    environment_information.modules_len = 0;
 
     update_status(NULL);
 
@@ -422,11 +422,6 @@ static void read_daemon_modules(uint32_t modules_len) {
 }
 
 
-/* INFO: One command from the daemon, dispatched with the datagram it arrived
-         in. The cursor sits past the command byte; every field the command
-         carries is taken from the same datagram, and a command whose fields
-         do not fit is refused rather than read from whatever the next
-         datagram holds. */
 static void dispatch_daemon_command(uint8_t cmd, struct monitor_dgram *dgram) {
   switch (cmd) {
     case START: {
@@ -606,8 +601,9 @@ void rezygiskd_listener_stop() {
 
    That mark is the one thing that tells a soft reboot apart from a crash on
    this side: both are a zygote that went away and came back. Counting a soft
-   reboot towards the crash-loop stop is what shuts injection off on the third
-   one in a row, and a single reboot costs more than one count - the classic
+   reboot towards the crash-loop stop is what shuts injection off after
+   MAX_RETRY_COUNT of them in a row, and a single reboot costs more than one
+   count - the classic
    zygote binary is also what the WebView zygote runs as, and the reboot
    restarts both. */
 #define SOFT_REBOOT_MARKER ZYGISK_TMP_PATH "/soft-reboot"
@@ -891,7 +887,7 @@ static void launch_tracer(pid_t pid, const char *tracer) {
 
     const char *tracer_name = position_after(tracer, '/');
 
-    char *exec_argv[6];
+    char *exec_argv[5];
     int exec_argc = 0;
     exec_argv[exec_argc++] = (char *)tracer_name;
     exec_argv[exec_argc++] = "trace";
@@ -1428,7 +1424,7 @@ void sigchld_listener_callback() {
 
       PLOGE("read signalfd");
 
-      continue;
+      break;
     }
 
     if (s != sizeof(sigchld_fdsi)) {
@@ -1507,7 +1503,6 @@ void sigchld_listener_stop() {
   sigchld_process_count = 0;
   sigchld_process_capacity = 0;
   sigchld_process_free = 0;
-  sigchld_process_free = 0;
 }
 
 /* INFO: The card is written by monitor_status.c; this is the one place the
@@ -1515,7 +1510,7 @@ void sigchld_listener_stop() {
 
          The state is read here rather than kept as a copy over there, for the
          reason described at the top of that file. */
-static bool update_status(const char *message) {
+static void update_status(const char *message) {
   const struct monitor_status_view view = {
     .state = tracing_state,
     .stop_reason = monitor_stop_reason,
@@ -1528,7 +1523,7 @@ static bool update_status(const char *message) {
     .daemon_running = status.daemon_running,
   };
 
-  return monitor_status_update(&view, message);
+  (void)monitor_status_update(&view, message);
 }
 
 void init_monitor() {

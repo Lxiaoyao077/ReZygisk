@@ -14,7 +14,7 @@
 
 #include "ptrace_clear.h"
 
-static bool seccomp_filters_visible() {
+static bool seccomp_filters_visible(void) {
   FILE *status_file = fopen("/proc/self/status", "r");
   if (!status_file) {
     PLOGE("open /proc/self/status");
@@ -24,7 +24,7 @@ static bool seccomp_filters_visible() {
 
   char line[256];
   while (fgets(line, sizeof(line), status_file)) {
-    if (strncmp(line, "Seccomp_filters:", strlen("Seccomp_filters:")) != 0) continue;
+    if (strncmp(line, "Seccomp_filters:", sizeof("Seccomp_filters:") - 1) != 0) continue;
 
     fclose(status_file);
 
@@ -36,7 +36,7 @@ static bool seccomp_filters_visible() {
   return false;
 }
 
-void perform_ptrace_message_clear() {
+void perform_ptrace_message_clear(void) {
   /* INFO: Since kernel 5.10, Seccomp filters are visible, making hiding via seccomp event unusable */
   if (seccomp_filters_visible()) {
     LOGD("Seccomp filters are visible, skipping using hiding via seccomp event");

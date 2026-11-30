@@ -283,7 +283,7 @@ struct mountinfos {
   size_t length;
 };
 
-void free_mounts(struct mountinfos *restrict mounts) {
+static void free_mounts(struct mountinfos *restrict mounts) {
   for (size_t i = 0; i < mounts->length; i++) {
     free(mounts->mounts[i].root);
     free(mounts->mounts[i].target);
@@ -324,7 +324,7 @@ static bool mountinfo_parse_line(char *line, struct mount_entry *out) {
   return true;
 }
 
-bool parse_mountinfo(const char *restrict pid, struct mountinfos *restrict mounts) {
+static bool parse_mountinfo(const char *restrict pid, struct mountinfos *restrict mounts) {
   char path[PATH_MAX];
   snprintf(path, PATH_MAX, "/proc/%s/mountinfo", pid);
 

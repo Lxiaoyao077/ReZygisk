@@ -4,10 +4,9 @@
 #include <stdbool.h>
 
 /* The one trace the mount revert cannot reach: a library still mapped into a
-   hidden process names its own file in /proc/self/maps - the injector itself,
-   every module library the loader abandons rather than unloads, and every Zygisk
-   Next library the system linker holds. Per process, and final only once the
-   modules have run.
+   hidden process names its own file in /proc/self/maps - the injector itself
+   and every module library the loader mapped into it. Per process, and final
+   only once the modules have run.
 
    The other half is bionic's static mount line, which the zygote hands down to
    every application; that one lives in unmount.c next to the revert, see

@@ -88,7 +88,7 @@ static int rezygiskd_connect(uint8_t retry, uint32_t retry_delay_us) {
 
 /* INFO: Logs the failed exchange, closes the daemon socket and bails out. */
 #define safe_check(fn, what, ret_type)              \
-  if (fn == -1) {                                   \
+  if ((fn) <= 0) {                                  \
     LOGE("Failed to " what " with VexZygiskd");     \
                                                     \
     close(fd);                                      \

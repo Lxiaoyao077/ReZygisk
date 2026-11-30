@@ -124,7 +124,7 @@ impl Args {
         let mut output = None;
         let mut pattern = None;
 
-        let mut argv = argv.peekable();
+        let mut argv = argv;
         while let Some(arg) = argv.next() {
             match arg.as_str() {
                 "--tree" => tree = Some(PathBuf::from(argv.next()?)),

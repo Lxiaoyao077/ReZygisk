@@ -17,9 +17,8 @@
          turning every status line into a wakeup of the log drainer. The CLI
          subcommands below keep real stdout. */
 static int run_monitor(void) {
-  if (freopen("/dev/null", "w", stdout) == NULL) {
-    /* INFO: Keep the inherited stdout; logd output is unaffected. */
-  }
+  /* INFO: Keep inherited stdout if the redirect fails; logd is unaffected. */
+  (void)freopen("/dev/null", "w", stdout);
 
   init_monitor();
 

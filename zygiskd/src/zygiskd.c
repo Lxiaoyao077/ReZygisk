@@ -168,7 +168,7 @@ static void load_modules(struct Context *restrict context) {
              skipping those would silently drop every module, so the type is
              only used to rule out what is definitely not a directory. */
     if (entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) continue;
-    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || strcmp(entry->d_name, "rezygisk") == 0) continue;
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || strcmp(entry->d_name, ZYGISK_MODULE_ID) == 0) continue;
 
     char *name = entry->d_name;
 
@@ -484,7 +484,7 @@ static void reload_modules(struct Context *restrict context) {
     struct dirent *entry;
     while ((entry = readdir(dir)) != NULL && snapshot_len < RELOAD_SNAPSHOT_MAX) {
       if (entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) continue;
-      if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || strcmp(entry->d_name, "rezygisk") == 0) continue;
+      if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || strcmp(entry->d_name, ZYGISK_MODULE_ID) == 0) continue;
 
       char disabled[PATH_MAX];
       module_file_path(disabled, PATH_MAX, entry->d_name, "disable");
@@ -584,10 +584,6 @@ struct Client {
   struct Context *context;
   char *restrict *argv;
   bool *first_process;
-  /* INFO: Set by the one handler that answers without giving the connection
-           back: a control session is a session, not a request, and the accept
-           loop closes every connection it is not told to keep. */
-  bool keep_open;
 };
 
 typedef void (*action_handler_t)(struct Client *client);
@@ -689,7 +685,7 @@ static void handle_get_info(struct Client *client) {
 
   pid_t pid = getpid();
   ret = write_uint32_t(client->fd, (uint32_t)pid);
-  ASSURE_SIZE_WRITE("GetInfo", "pid", ret, sizeof(pid), return);
+  ASSURE_SIZE_WRITE("GetInfo", "pid", ret, sizeof(uint32_t), return);
 
   /* INFO: Tombstoned slots carry no name and are not listed; this answer has
             no index contract, unlike ReadModules, so the list is compacted. */
@@ -826,7 +822,7 @@ static void handle_get_module_dir(struct Client *client) {
   if (fd == -1) {
     PLOGE("Failed opening module directory");
 
-    return;
+    goto send_failure;
   }
 
   if (write_fd(client->fd, fd) == -1) {
@@ -834,10 +830,16 @@ static void handle_get_module_dir(struct Client *client) {
 
     close(fd);
 
-    return;
+    goto send_failure;
   }
 
   close(fd);
+
+  return;
+
+  send_failure:
+    ret = write_uint8_t(client->fd, 0);
+    ASSURE_SIZE_WRITE("GetModuleDir", "response", ret, sizeof(uint8_t), return);
 }
 
 static void handle_update_mount_namespace(struct Client *client) {
@@ -977,13 +979,12 @@ static void serve_accepted(int client_fd, struct Context *restrict context, char
     .fd            = client_fd,
     .context       = context,
     .argv          = argv,
-    .first_process = first_process,
-    .keep_open     = false
+    .first_process = first_process
   };
 
   handler->handler(&client);
 
-  if (!client.keep_open) close(client_fd);
+  close(client_fd);
 }
 
 static void serve_loop(int socket_fd, struct Context *restrict context, char *restrict argv[]) {

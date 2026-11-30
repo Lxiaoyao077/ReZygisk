@@ -43,9 +43,7 @@ enum {
   SERVER_FORK_AND_SPECIALIZE,
   DO_REVERT_UNMOUNT,
   SKIP_FD_SANITIZATION,
-  SPECIALIZE_IN_PLACE,
-
-  FLAG_MAX
+  SPECIALIZE_IN_PLACE
 };
 
 #define MAX_FD_SIZE 1024
@@ -103,6 +101,7 @@ static struct zygisk_context *g_ctx = NULL;
 /* INFO: Early declarations */
 static void rz_init(struct zygisk_context *ctx, JNIEnv *env, void *args);
 static void rz_cleanup(struct zygisk_context *ctx);
+static void release_module_table(void);
 
 DCL_PRE_POST(run_modules);
 DCL_PRE_POST(fork);
@@ -139,7 +138,7 @@ struct jni_hook_entry {
   size_t methods_count;
 };
 
-struct plti plti_ctx;
+static struct plti plti_ctx;
 
 static struct plt_hook_entry *plt_hook_list = NULL;
 static size_t plt_hook_list_count = 0;
@@ -147,8 +146,8 @@ static size_t plt_hook_list_count = 0;
 static struct jni_hook_entry *jni_hook_list = NULL;
 static size_t jni_hook_list_count = 0;
 
-struct rezygisk_module *zygisk_modules = NULL;
-size_t zygisk_module_length = 0;
+static struct rezygisk_module *zygisk_modules = NULL;
+static size_t zygisk_module_length = 0;
 
 /* The specialize pipeline is a process-global sequence (g_ctx, the cached fork
    pid), and nothing promises the caller is single-threaded: two threads could
@@ -367,20 +366,14 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
 
       enable_unloader = false;
 
-      free(zygisk_modules);
-      zygisk_modules = NULL;
-
-      plti_deinit(&plti_ctx);
+      release_module_table();
 
       return res;
     }
 
     /* INFO: Modules might use libzygisk.so after postAppSpecialize. We can only
                free it when we are really before hiding it. */
-    free(zygisk_modules);
-    zygisk_modules = NULL;
-
-    plti_deinit(&plti_ctx);
+    release_module_table();
 
     /* INFO: Hiding rather than unmapping, and it is the last of the teardown
                on purpose: the block this code runs from is replaced with a copy
@@ -706,6 +699,16 @@ static void api_plt_hook_exclude(const char *regex, const char *symbol) {
   pthread_mutex_unlock(&g_ctx->hook_info_lock);
 }
 
+/* INFO: The two teardown branches free the same module table and PLTI state;
+            keeping the pair in one place stops one branch from forgetting it. */
+static void release_module_table(void) {
+  free(zygisk_modules);
+  zygisk_modules = NULL;
+  zygisk_module_length = 0;
+
+  plti_deinit(&plti_ctx);
+}
+
 /* INFO: Drops every pending PLT registration; both lists live in the context
            and carry compiled regexes plus duplicated strings. */
 static void clear_hook_info(struct zygisk_context *ctx) {
@@ -909,8 +912,6 @@ static void api_exempt_fd(int fd) {
   }
 
   g_ctx->exempted_fds[g_ctx->exempted_fds_count++] = fd;
-
-  return;
 }
 
 static bool api_plt_hook_commit_v4(void) {
@@ -1509,19 +1510,21 @@ static void rz_app_specialize_post(struct zygisk_context *ctx) {
   g_ctx = NULL;
 }
 
-static void rz_nativeSpecializeAppProcess_pre(struct zygisk_context *ctx) {
+/* INFO: Both pre hooks need the pinned name before they can query the daemon.
+            A failed read leaves an OOM exception pending; clearing it here keeps
+            the wrapper's following JNI call from aborting under CheckJNI. */
+static bool acquire_process_name(struct zygisk_context *ctx) {
   ctx->process = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->nice_name, NULL);
-  if (ctx->process == NULL) {
-    /* INFO: The same bail-out the fork path takes: continuing with a NULL
-              name would reach strlen() in the daemon query, and the post
-              below would release a pointer that was never handed out. The
-              pending exception is ours to clear - it would abort the next
-              JNI call in the specialize path otherwise. */
-    (*ctx->env)->ExceptionClear(ctx->env);
-    LOGW("Failed to read the process name, this process is specialized without us");
+  if (ctx->process != NULL) return true;
 
-    return;
-  }
+  (*ctx->env)->ExceptionClear(ctx->env);
+  LOGW("Failed to read the process name, this process is specialized without us");
+
+  return false;
+}
+
+static void rz_nativeSpecializeAppProcess_pre(struct zygisk_context *ctx) {
+  if (!acquire_process_name(ctx)) return;
 
   LOGV("pre specialize [%s]", ctx->process);
 
@@ -1596,17 +1599,7 @@ static void rz_nativeForkAndSpecialize_pre(struct zygisk_context *ctx) {
             string and one release per process it spawned, for a value only the
             child ever reads: the daemon query and the webview check are both
             below this line. */
-  ctx->process = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->nice_name, NULL);
-  if (ctx->process == NULL) {
-    /* INFO: The failure leaves an OOM exception pending; the wrapper calls the
-              original nativeForkAndSpecialize right after this returns, and a
-              pending exception aborts that JNI call under CheckJNI. The sibling
-              specialize pre clears it at the same point. */
-    (*ctx->env)->ExceptionClear(ctx->env);
-    LOGW("Failed to read the process name, this process is specialized without us");
-
-    return;
-  }
+  if (!acquire_process_name(ctx)) return;
 
   rz_app_specialize_pre(ctx);
   rz_sanitize_fds(ctx);
@@ -1675,7 +1668,11 @@ static void rz_cleanup(struct zygisk_context *ctx) {
   for (size_t i = 0; i < jni_hook_list_count; i++) {
     struct jni_hook_entry *entry = &jni_hook_list[i];
     jclass jc = (*ctx->env)->FindClass(ctx->env, entry->class_name);
-    if (jc) {
+    if (jc == NULL) {
+      (*ctx->env)->ExceptionClear(ctx->env);
+
+      LOGE("Failed to find class [%s] to restore its JNI hooks", entry->class_name);
+    } else {
       if (entry->methods_count > 0 && (*ctx->env)->RegisterNatives(ctx->env, jc, entry->methods, (jint)entry->methods_count) != 0) {
         LOGE("Failed to restore JNI hook of class [%s]", entry->class_name);
 

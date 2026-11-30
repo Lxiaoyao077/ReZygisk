@@ -28,23 +28,19 @@
 
            The previous path hand-mapped the library with CSOLoader: the PT_LOAD
            segments, the relocations, and a jump to the entry - and nothing else.
-           So            DT_INIT_ARRAY was never walked and no constructor ran, and the
+           So DT_INIT_ARRAY was never walked and no constructor ran, and the
            object never appeared in the linker's soinfo list, which is what a
            module probing the API sees when the library is plainly loaded.
 
            Letting the linker do it fixes both by construction: it walks
            DT_INIT_ARRAY itself and publishes a soinfo. */
 /* INFO: The message dlopen left in the target, read back out of it. It is the
-         only place the real reason (missing soname, bad ELF, denied namespace)
-         shows up - this side sees a NULL and nothing else.
-
          Every step is best-effort: the point of calling it is that something
          already failed, so a step that fails here is reported and the original
          failure stands. */
 static void log_remote_dlerror(int pid, struct user_regs_struct *regs, struct maps_info *map,
                                struct maps_info *local_map, void *return_addr) {
-  /* INFO: Read dlerror's message out of the target. It is the only place the
-            real reason (missing soname, bad ELF, denied namespace) shows up. */
+  /* INFO: Read dlerror's message out of the target. */
   void *dlerror_addr = find_func_addr(local_map, map, "libdl.so", "dlerror");
   void *strlen_addr = find_func_addr(local_map, map, "libc.so", "strlen");
 
@@ -235,7 +231,7 @@ static bool dlopen_inject(int pid, struct user_regs_struct *regs, struct maps_in
   return (uintptr_t)regs->REG_IP == (uintptr_t)return_addr;
 }
 
-bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, uintptr_t libc_init_got_slot) {
+static bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, uintptr_t libc_init_got_slot) {
   LOGI("injecting %s to zygote %d via GOT hook", lib_path, pid);
 
   /* INFO: From here until the slot is restored, every failure path has to put

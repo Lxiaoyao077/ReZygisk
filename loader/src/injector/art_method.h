@@ -39,7 +39,7 @@ static inline bool amethod_init(JNIEnv *env) {
 
   jclass throwable = (*env)->FindClass(env, "java/lang/Throwable");
   if (!throwable) {
-    LOGE("Failed to found Throwable");
+    LOGE("Failed to find Throwable");
 
     if (clazz) (*env)->DeleteLocalRef(env, clazz);
 
@@ -48,7 +48,7 @@ static inline bool amethod_init(JNIEnv *env) {
 
   jclass clz = (*env)->FindClass(env, "java/lang/Class");
   if (!clz) {
-    LOGE("Failed to found Class");
+    LOGE("Failed to find Class");
 
     if (clazz) (*env)->DeleteLocalRef(env, clazz);
     (*env)->DeleteLocalRef(env, throwable);

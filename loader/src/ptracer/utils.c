@@ -24,10 +24,14 @@
 #include "utils.h"
 #include "vexcore.h"
 
+/* aarch64 only: the tracer traces the bitness it runs as, so there is no
+   second register file to pick between. */
+#define REG_RET regs[0]
+#define REG_SYSNR regs[8]
+
 /* INFO: The branch the CPU believes it took, kept in PSTATE bits 10-11. A value
          of 0b11 means the last branch was an indirect jump, and a BTI landing
-         pad rejects that: see the two places that clear it before redirecting
-         the tracee. */
+         pad rejects that: remote_call clears it before redirecting the tracee. */
 #define AARCH64_PSTATE_BTYPE_MASK (3ull << 10)
 
 ssize_t write_proc(int pid, uintptr_t remote_addr, const void *buf, size_t len) {
@@ -98,7 +102,7 @@ bool set_regs(int pid, struct user_regs_struct *regs) {
   return true;
 }
 
-/* INFO: strrchr but without modifying the string */
+/* INFO: The part of the path after the last separator. */
 const char *position_after(const char *str, const char needle) {
   const char *positioned = strrchr(str, needle);
   return positioned ? positioned + 1 : str;
@@ -110,13 +114,14 @@ const char *position_after(const char *str, const char needle) {
            Do not "fix" the PROT_EXEC skip below, the fault is the mechanism. */
 void *find_module_return_addr(struct maps_info *map, const char *suffix) {
   for (size_t i = 0; i < map->length; i++) {
-    const struct map_entry  *m = &map->maps[i];
+    const struct map_entry *m = &map->maps[i];
     const char *file_name;
 
     if (!m->path || (m->perms & PROT_EXEC)) continue;
 
     file_name = position_after(m->path, '/');
-    if (strlen(file_name) < strlen(suffix) || strncmp(file_name, suffix, strlen(suffix)) != 0) continue;
+    size_t suffix_len = strlen(suffix);
+    if (strlen(file_name) < suffix_len || strncmp(file_name, suffix, suffix_len) != 0) continue;
 
     return (void *)m->start;
   }
@@ -140,7 +145,7 @@ void *find_module_return_addr(struct maps_info *map, const char *suffix) {
            would hand back the wrong image. */
 static const struct map_entry *find_module_entry(const struct maps_info *map, const char *file) {
   for (size_t i = 0; i < map->length; i++) {
-    const struct map_entry  *m = &map->maps[i];
+    const struct map_entry *m = &map->maps[i];
     const char *base_name;
 
     if (!m->path || m->offset != 0) continue;
@@ -231,11 +236,9 @@ void *find_func_addr(struct maps_info *local_info, struct maps_info *remote_info
   return (void *)addr;
 }
 
-void align_stack(struct user_regs_struct *regs, long preserve) {
-  /* INFO: ~0xf is a negative value, and REG_SP is unsigned,
-             so we must cast REG_SP to signed type before subtracting
-             then cast back to unsigned type.
-  */
+static void align_stack(struct user_regs_struct *regs, long preserve) {
+  /* INFO: REG_SP is unsigned, so the preserve area is subtracted first and
+            the result masked to 16 bytes before it is read back as a pointer. */
   regs->REG_SP = (uintptr_t)((intptr_t)(regs->REG_SP - preserve) & ~0xf);
 }
 
@@ -380,7 +383,7 @@ int fork_dont_care() {
          The failure is logged here rather than on the other side: this is the
          only place that knows which symbol in which file was being looked for,
          and the caller's own message would have said no more than "not found". */
-bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr_t *out_bias, uintptr_t *out_got_off) {
+static bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr_t *out_bias, uintptr_t *out_got_off) {
   uint64_t bias = 0;
   uint64_t got_off = 0;
 
@@ -563,7 +566,7 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
   }
 }
 
-bool tracee_skip_syscall(int pid) {
+static bool tracee_skip_syscall(int pid) {
   struct user_regs_struct regs;
   if (!get_regs(pid, &regs)) {
     LOGE("Failed to get seccomp regs");

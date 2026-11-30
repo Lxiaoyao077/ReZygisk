@@ -200,9 +200,9 @@ fn sign_machikado(root: &Path, key: &KeyPair, public_key: &[u8]) {
     // bin/zygiskd64 -> bin/arm64-v8a/zygiskd
     entries.push((root.join("bin").join("zygiskd64"), "zygiskd64".to_string()));
 
-    // Sort by virtual path, then by real path so the order is total: the Python
-    // sorted on the tuple's first element alone, which left entries sharing a
-    // virtual path in filesystem order.
+    // Sort by real path, then by virtual path so the order is total: the tuple
+    // holds (real, virtual), and sorting on the first element alone left
+    // entries sharing a real path in filesystem order.
     entries.sort_by(|a, b| {
         sort_key(&a.0)
             .cmp(&sort_key(&b.0))

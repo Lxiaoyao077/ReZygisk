@@ -404,7 +404,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn comment_stripping_keeps_the_braces_balanced() {
         // A comment leaves a space, so the tokens either side stay separate.
         assert_eq!(strip_comments("a /* } */ b"), "a   b");

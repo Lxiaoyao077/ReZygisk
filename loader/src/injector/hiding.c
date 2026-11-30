@@ -413,7 +413,9 @@ bool hide_module_maps(void) {
     hide_memfd_sealed = true;
   }
 
+#ifndef NDEBUG
   if (maps > 0) LOGD("Hid %zu module map(s), %zu KiB", maps, bytes / 1024);
+#endif
 
   /* INFO: Recorded whether or not anything was found. What the later pass needs
             to know is that this process has had its pass - and a process with
