@@ -71,10 +71,10 @@ static void log_remote_dlerror(int pid, struct user_regs_struct *regs, struct ma
 
 static bool find_injected_range(int pid, const char *lib_path,
                                 uintptr_t *out_base, size_t *out_size) {
-  /* INFO: Where the injector was loaded, handed to entry() with the handle.
-            The manual loader used to compute this pair from the layout it was
-            about to map; with dlopen the mapping belongs to the linker, so it
-            is recovered from the target's own maps instead. dladdr is
+  /* INFO: Where the injector was loaded, handed to entry() as address and
+            size. The manual loader used to compute this pair from the layout
+            it was about to map; with dlopen the mapping belongs to the linker,
+            so it is recovered from the target's own maps instead. dladdr is
             deliberately not used here: it would write a Dl_info into the
             *target's* memory, which this process cannot read back through
             remote_call.
@@ -220,18 +220,17 @@ static bool dlopen_inject(int pid, struct user_regs_struct *regs, struct maps_in
 
   LOGI("injected library base %p size %zu", (void *)base, size);
 
-  /* INFO: Three arguments and not two. The handle comes first so the injector
-            can close this library at its own teardown, which is what leaves the
-            process with no mapping of ours in it at all - a replaced name is
-            still a mapping, and a mapping is what a scan reads. It is the same
-            value dlsym above was called with. */
-  long entry_args[3] = {
-    (long)handle,
+  /* INFO: Address and size only. The dlopen handle is deliberately not passed
+            down: the teardown used to receive it and dlclose the injector,
+            freeing its soinfo while the linker list still walked in load order.
+            The injector now hides the map name in place and keeps the soinfo
+            linked. */
+  long entry_args[2] = {
     (long)base,
     (long)size
   };
 
-  remote_call(pid, regs, entry, (uintptr_t)return_addr, entry_args, 3);
+  remote_call(pid, regs, entry, (uintptr_t)return_addr, entry_args, 2);
 
   return (uintptr_t)regs->REG_IP == (uintptr_t)return_addr;
 }
