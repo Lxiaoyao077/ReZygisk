@@ -1125,6 +1125,35 @@ ElfW(Addr) LinearLookup(ElfImg *img, const char *restrict name, unsigned char *s
   return 0;
 }
 
+/* INFO: Some linker symbols carry a version suffix, so the exact-name lookup
+          cannot find them. This walks the same collected table as LinearLookup
+          and accepts the first name starting with `prefix`. */
+ElfW(Addr) getSymbAddressByPrefix(ElfImg *img, const char *prefix) {
+  if (!_load_symtabs(img) || prefix == NULL || prefix[0] == '\0') return 0;
+
+  size_t prefix_len = strlen(prefix);
+
+  for (size_t i = 0; i < img->symtabs_count_; i++) {
+    ElfW(Sym) *sym = img->symtabs_[i];
+
+    const char *name = getSymbName(img, sym);
+    if (!name || strncmp(name, prefix, prefix_len) != 0) continue;
+
+    return (ElfW(Addr))((uintptr_t)img->base + sym->st_value - img->bias);
+  }
+
+  return 0;
+}
+
+/* INFO: A prefix can name either a function or a data object. The linker
+          symbols this resolves are objects, so the address found above is
+          dereferenced to get the value they hold. */
+void *getSymbValueByPrefix(ElfImg *img, const char *prefix) {
+  ElfW(Addr) address = getSymbAddressByPrefix(img, prefix);
+
+  return address == 0 ? NULL : *(void **)(uintptr_t)address;
+}
+
 static ElfW(Addr) getSymbOffset(ElfImg *img, const char *name, unsigned char *sym_type) {
   ElfW(Addr) offset = GnuLookup(img, name, vexcore_gnu_hash(name), sym_type);
   if (offset != 0) return offset;
