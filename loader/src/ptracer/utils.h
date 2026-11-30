@@ -37,6 +37,11 @@ void *find_func_addr(struct maps_info *local_info, struct maps_info *remote_info
 
 uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_addr, uintptr_t return_addr, long *args, size_t args_size);
 
+/* INFO: The file offset of a virtual address, resolved through the PT_LOAD
+         segment that covers it - what the CSOLoader needs to read a table the
+         loader points at without mapping the file in first. */
+bool elf_vaddr_to_off(const ElfW(Phdr) *phdr, int phnum, ElfW(Addr) vaddr, off_t *out_off);
+
 /* INFO: The syscall pair the CSOLoader path needs: an svc #0 to jump to and
          the call that runs through it instead of a libc wrapper. */
 uintptr_t find_syscall_gadget(int pid, struct maps_info *remote_map);

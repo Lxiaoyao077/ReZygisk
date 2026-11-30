@@ -329,6 +329,25 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
   return 0;
 }
 
+bool elf_vaddr_to_off(const ElfW(Phdr) *phdr, int phnum, ElfW(Addr) vaddr, off_t *out_off) {
+  /* INFO: pread wants a file offset; the PT_LOAD segment covering the address
+             supplies the bias between the two. */
+  for (int i = 0; i < phnum; i++) {
+    if (phdr[i].p_type != PT_LOAD) continue;
+
+    ElfW(Addr) seg_start = phdr[i].p_vaddr;
+    ElfW(Addr) seg_end = seg_start + phdr[i].p_filesz;
+
+    if (vaddr < seg_start || vaddr >= seg_end) continue;
+
+    *out_off = (off_t)phdr[i].p_offset + (off_t)(vaddr - seg_start);
+
+    return true;
+  }
+
+  return false;
+}
+
 uintptr_t find_syscall_gadget(int pid, struct maps_info *remote_map) {
   /* INFO: The one instruction a remote syscall needs. vDSO is searched first:
              it is mapped in every process and its text is small and stable. */
